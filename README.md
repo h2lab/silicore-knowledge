@@ -10,6 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 Standalone knowledge server (hybrid RAG) used by pyGdbToolkit over HTTP.
 Target architecture: see [doc/architecture.md](doc/architecture.md).
 To install, run, back up and operate the service: [doc/operations.md](doc/operations.md).
+For a Docker build, Linux deployment and first document: [doc/quickstart.md](doc/quickstart.md).
 
 ## Quickstart (local, lexical search)
 
