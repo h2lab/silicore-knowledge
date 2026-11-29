@@ -5,6 +5,12 @@ SPDX-License-Identifier: Apache-2.0
 
 # silicore-knowledge
 
+[![Quality](https://github.com/h2lab/silicore-knowledge/actions/workflows/quality.yml/badge.svg)](https://github.com/h2lab/silicore-knowledge/actions/workflows/quality.yml)
+[![REUSE Compliance](https://github.com/h2lab/silicore-knowledge/actions/workflows/reuse.yml/badge.svg)](https://github.com/h2lab/silicore-knowledge/actions/workflows/reuse.yml)
+[![PyPI version](https://img.shields.io/pypi/v/silicore-knowledge)](https://pypi.org/project/silicore-knowledge/)
+[![Python versions](https://img.shields.io/pypi/pyversions/silicore-knowledge)](https://pypi.org/project/silicore-knowledge/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 ![Silicore Knowledge RAG architecture](doc/silicore-rag.png)
 
 Standalone knowledge server (hybrid RAG) used by pyGdbToolkit over HTTP.
