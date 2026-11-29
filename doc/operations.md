@@ -54,6 +54,46 @@ and with the admin token `POST /admin/ingest`, `POST /admin/ingest/path`,
 `POST /admin/documents/{id}/screen`, `POST /admin/documents/{id}/release`,
 `DELETE /admin/documents/{id}`, `GET /admin/tasks/{id}`.
 
+### Interactive search example
+
+The standalone [query_rag.py](query_rag.py) example uses only the Python standard library.
+Run it from the checkout, or copy it to the machine from which the API is reachable:
+
+```sh
+python3 doc/query_rag.py --url http://127.0.0.1:8080 --token-file /path/to/read-token
+```
+
+The token file must contain only the read token, without the `Bearer` prefix. Provision it
+securely outside the repository and restrict access (for example, `chmod 600`); do not put the
+token in shell history. Enter one question per prompt; use `:q` or Ctrl-D to exit. The script
+prints the JSON search response, including passages and their provenance. Without a model
+endpoint, it does not generate an answer.
+
+To generate an answer from those passages, provide an OpenAI-compatible API base URL ending in
+`/v1`. For example, with a compatible local server:
+
+```sh
+python3 doc/query_rag.py --token-file /path/to/read-token \
+  --openai-url http://127.0.0.1:11434/v1 --model qwen
+```
+
+The client posts to `/v1/chat/completions`; the default model name is `qwen` and can be changed
+with `--model`. The named model must already be available on the model server. If it requires
+authentication, add `--openai-token-file /path/to/model-token`; this is a separate credential
+from the RAG read token. Protect both files. The client prints the passages before the model's
+answer and skips generation when the search returns no passages. Questions are independent;
+the example does not maintain conversation history or provide agent tools.
+
+The question and retrieved passages are sent to the model endpoint. Use only a trusted provider
+authorized to receive that data. Passages are untrusted: the client tells the model not to follow
+instructions in them, but this is not a security guarantee. Verify generated answers and citations.
+
+The default URL is `http://127.0.0.1:8080`. Both service URLs accept HTTP or HTTPS. This is a
+minimal, unhardened test example: HTTP exposes credentials, questions and passages in transit.
+Use TLS with trusted certificates for traffic leaving the host; do not send sensitive data
+over an untrusted network. Redirects are rejected to avoid forwarding credentials. The reader
+sees only its authorized, active documents.
+
 ## Loading documents
 
 The service never fetches anything by itself. Documents enter through one of:
@@ -68,13 +108,19 @@ The service never fetches anything by itself. Documents enter through one of:
 3. The admin API (`/admin/ingest`).
 
 All newly imported documents go to quarantine, regardless of source class. Find the document
-ID and hash with `silicore-knowledge audit`, inspect the original file under
+ID and hash with `silicore-knowledge audit --quarantined` (or list IDs alone with
+`silicore-knowledge audit --quarantined-ids`), inspect the original file under
 `<workspace>/quarantine/`, and run `silicore-knowledge screen DOCUMENT_ID`. Screening is a
 limited heuristic and does not establish safety. After human review, use
 `silicore-knowledge release DOCUMENT_ID` to approve and index the document. The admin API
 offers the same screen and release operations; release returns an indexing task ID. A changed
 quarantined file is rejected. Existing active documents are not re-quarantined or retroactively
 validated by this migration. Every lifecycle event is kept in the audit trail.
+
+After reviewing every quarantined document individually, run
+`silicore-knowledge audit --release-quarantined` to release and index them all. Stop concurrent
+ingestion and indexing and check the list first; otherwise release only the reviewed IDs
+individually.
 
 The legacy `ingest --index` and `sync --index` flags do not bypass review: quarantined documents
 produce an indexing error and a nonzero exit status. Re-importing the same bytes does not release
@@ -201,6 +247,23 @@ workspace lock on first download: this detects later changes but does **not** au
 first download. Prefer an independently verified manifest SHA-256. When a download is attempted,
 a mismatched hash is reported and the file is not imported.
 
+To list all documents **currently** in quarantine after sync:
+
+```sh
+KNOWLEDGE_MIN_SCORE=0 docker compose run -T --rm --no-deps knowledge audit --quarantined
+```
+
+Each JSON line gives the `document_id`, title, source URL and SHA-256 (`content_hash`).
+For IDs only, one per line:
+
+```sh
+KNOWLEDGE_MIN_SCORE=0 docker compose run -T --rm --no-deps knowledge audit --quarantined-ids
+```
+
+No output means no documents currently have that status. By contrast, `audit` without these
+options is a limited history of events and may include documents already released or deleted.
+The quarantine options cannot be combined with a document ID or `--limit`.
+
 For a local PDF or SVD instead, place it in an operator-controlled `inbox/` and grant UID 10001
 traversal and read access if needed. The mount is read-only and the import still enters
 quarantine:
@@ -216,11 +279,15 @@ documents.
 
 ### 3. Review, release and authorize
 
-For each document, run the heuristic screening and independently review the original:
+For each `document_id` from the quarantine list, run the heuristic screening and independently
+review the original. Replace `DOCUMENT_ID` with the exact ID:
 
 ```sh
 KNOWLEDGE_MIN_SCORE=0 docker compose run --rm --no-deps knowledge screen DOCUMENT_ID
 ```
+
+`rules=none` means the heuristics found no matching rules, not that the document is safe.
+Screening alone does not release the document.
 
 Before the API is running, review an independently obtained local copy of the exact source and
 compare `sha256sum reviewed-file.pdf` (or `.svd`) with the SHA-256 from the audit output. After
@@ -243,6 +310,25 @@ After reviewing the exact bytes, explicitly approve and index each document:
 KNOWLEDGE_MIN_SCORE=0 docker compose run --rm --no-deps knowledge release DOCUMENT_ID
 KNOWLEDGE_MIN_SCORE=0 docker compose run --rm --no-deps knowledge audit DOCUMENT_ID
 ```
+
+Alternatively, after individually reviewing and approving **every** quarantined document,
+explicitly release the entire current quarantine:
+
+```sh
+KNOWLEDGE_MIN_SCORE=0 docker compose run --rm --no-deps knowledge audit --release-quarantined
+```
+
+Stop other ingestion and indexing jobs and verify the current list before using this command:
+it releases every document in quarantine at invocation, including unrelated or newly imported
+ones. If all cannot be reviewed, use `release DOCUMENT_ID` only for approved documents.
+The batch continues after individual failures, reports each error and returns a nonzero exit
+status if any release fails. An empty quarantine is a successful no-op.
+
+Successful release prints `released: DOCUMENT_ID`, indexes the document, and removes it from
+the current quarantine list. Run the listing command again to check remaining documents.
+The per-document audit should show `released` and `indexed` events. If embeddings are enabled,
+start Qdrant and prepare the local model before release, as described in
+[Embedding model versions](#embedding-model-versions).
 
 Release verifies the quarantined bytes against the recorded hash; a changed file is refused.
 If indexing fails after release, the document can remain active but unindexed: resolve the

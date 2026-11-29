@@ -4,6 +4,7 @@
 """Command-line entry point for silicore-knowledge."""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,7 +26,7 @@ from .retrieval.hybrid import HybridSearcher
 from .retrieval.vector_store import VectorStoreError
 from .services import build_vector_components, load_concept_registry
 from .storage.catalog import Catalog, CatalogError
-from .storage.models import SourceType
+from .storage.models import Document, DocumentStatus, SourceType
 from .workspace import Workspace, WorkspaceError
 
 _CONFIG_HELP = (
@@ -105,8 +106,22 @@ def _parser() -> argparse.ArgumentParser:
     screen.add_argument("--config", type=Path, help=_CONFIG_HELP)
     audit = commands.add_parser("audit", help="print the document lifecycle audit trail")
     audit.add_argument("document", nargs="?", metavar="DOCUMENT_ID")
-    audit.add_argument("--limit", type=int, default=100)
+    audit.add_argument("--limit", type=int, help="maximum number of audit events (default: 100)")
     audit.add_argument("--config", type=Path, help=_CONFIG_HELP)
+    quarantine = audit.add_mutually_exclusive_group()
+    quarantine.add_argument(
+        "--quarantined",
+        action="store_true",
+        help="list current quarantined documents as JSON lines",
+    )
+    quarantine.add_argument(
+        "--quarantined-ids", action="store_true", help="print current quarantined document IDs"
+    )
+    quarantine.add_argument(
+        "--release-quarantined",
+        action="store_true",
+        help="release and index all quarantined documents after individual human review",
+    )
     sync = commands.add_parser(
         "sync", help="download the documents listed in the corpus manifest and import them"
     )
@@ -242,10 +257,57 @@ def _screen(args: argparse.Namespace) -> int:
 
 
 def _audit(args: argparse.Namespace) -> int:
+    quarantine_mode = args.quarantined or args.quarantined_ids or args.release_quarantined
+    if quarantine_mode and (args.document is not None or args.limit is not None):
+        print(
+            "silicore-knowledge: quarantine options cannot be combined with DOCUMENT_ID or --limit",
+            file=sys.stderr,
+        )
+        return 2
     opened = _open(args.config)
     if opened is None:
         return 1
-    for event in opened[2].list_events(args.document, args.limit):
+    if quarantine_mode:
+        documents: list[Document] = []
+        offset = 0
+        while batch := opened[2].list_documents(limit=200, offset=offset):
+            documents.extend(d for d in batch if d.status is DocumentStatus.QUARANTINED)
+            offset += len(batch)
+        if args.release_quarantined:
+            if not documents:
+                print("no quarantined documents")
+                return 0
+            indexer = _indexer(*opened)
+            if indexer is None:
+                return 1
+            failed = False
+            for document in documents:
+                try:
+                    result = indexer.release(document.document_id)
+                except IndexingError as exc:
+                    print(f"silicore-knowledge: {document.document_id}: {exc}", file=sys.stderr)
+                    failed = True
+                    continue
+                print(f"released: {result.document_id} ({result.chunks} chunks)")
+            return 1 if failed else 0
+        for document in documents:
+            if args.quarantined_ids:
+                print(document.document_id)
+            else:
+                print(
+                    json.dumps(
+                        {
+                            "document_id": document.document_id,
+                            "title": document.title,
+                            "source_url": document.source_url,
+                            "content_hash": document.content_hash,
+                        }
+                    )
+                )
+        return 0
+    for event in opened[2].list_events(
+        args.document, args.limit if args.limit is not None else 100
+    ):
         print(
             f"{event.occurred_at.isoformat()} {event.event} {event.document_id}"
             f" sha256={event.content_hash or '-'} channel={event.channel or '-'}"
